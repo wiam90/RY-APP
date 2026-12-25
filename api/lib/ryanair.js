@@ -46,8 +46,14 @@ function priceValue(price) {
   return Number(price?.value ?? 0);
 }
 
+function calendarDaysBetween(startValue, endValue) {
+  const start = new Date(`${String(startValue).slice(0, 10)}T00:00:00Z`);
+  const end = new Date(`${String(endValue).slice(0, 10)}T00:00:00Z`);
+  return Math.round((end - start) / (24 * 60 * 60 * 1000));
+}
+
 function weekdayIndex(value) {
-  return new Date(value).getUTCDay();
+  return new Date(`${String(value).slice(0, 10)}T00:00:00Z`).getUTCDay();
 }
 
 function cacheGet(key) {
@@ -157,7 +163,7 @@ function sortCountryCodes(codes) {
   });
 }
 
-function buildSectionDefinitions(departureCountry, destinationCountry) {
+function buildSectionDefinitions(departureCountry, destinationCountry, mode = 'oneway') {
   const departureName = getCountryName(departureCountry);
   const destinationName = getCountryName(destinationCountry);
   const departureSlug = slugifyCountryName(departureName);
@@ -175,14 +181,20 @@ function buildSectionDefinitions(departureCountry, destinationCountry) {
     ];
   }
 
+  const outboundSection = {
+    id: `${departureSlug}-nach-${destinationSlug}`,
+    title: `${departureName} nach ${destinationName}`,
+    description: `Günstigste Flüge von ${departureName} nach ${destinationName}`,
+    departureCountry,
+    arrivalCountry: destinationCountry,
+  };
+
+  if (mode !== 'return') {
+    return [outboundSection];
+  }
+
   return [
-    {
-      id: `${departureSlug}-nach-${destinationSlug}`,
-      title: `${departureName} nach ${destinationName}`,
-      description: `Günstigste Flüge von ${departureName} nach ${destinationName}`,
-      departureCountry,
-      arrivalCountry: destinationCountry,
-    },
+    outboundSection,
     {
       id: `${destinationSlug}-nach-${departureSlug}`,
       title: `${destinationName} nach ${departureName}`,
@@ -224,9 +236,11 @@ async function getRoutesForDeparture(departureCode, force = false) {
   return cacheSet(cacheKey, routes);
 }
 
-async function getEligibleNetwork(departureCountry, destinationCountry, force = false) {
+async function getEligibleNetwork(departureCountry, destinationCountry, force = false, includeReturn = true) {
   const airports = await getAirports(force);
-  const relevantCountries = new Set([departureCountry, destinationCountry]);
+  const relevantCountries = includeReturn
+    ? new Set([departureCountry, destinationCountry])
+    : new Set([departureCountry]);
   const departures = airports.filter((airport) => relevantCountries.has(airport.countryCode));
   const routesPerDeparture = await mapWithLimit(departures, SEARCH_CONCURRENCY, async (airport) => {
     const routes = await getRoutesForDeparture(airport.iataCode, force);
@@ -388,7 +402,7 @@ function normalizeRoundTripFare(fare, section, metadataAirport, language) {
     },
     outboundDate: outbound.departureDate,
     inboundDate: inbound.departureDate,
-    durationDays: fare.tripDurationDays ?? null,
+    durationDays: fare.tripDurationDays ?? calendarDaysBetween(outbound.departureDate, inbound.departureDate),
     totalPrice: priceValue(fare.summary?.price),
     outboundPrice: priceValue(outbound.price),
     inboundPrice: priceValue(inbound.price),
@@ -402,9 +416,7 @@ function normalizeRoundTripFare(fare, section, metadataAirport, language) {
 }
 
 function buildRoundTripFromLegs(outboundLeg, inboundLeg, section, language) {
-  const outboundDate = new Date(outboundLeg.outboundDate);
-  const inboundDate = new Date(inboundLeg.outboundDate);
-  const durationDays = Math.round((inboundDate - outboundDate) / (24 * 60 * 60 * 1000));
+  const durationDays = calendarDaysBetween(outboundLeg.outboundDate, inboundLeg.outboundDate);
 
   const normalized = {
     id: `${outboundLeg.id}:${inboundLeg.id}`,
@@ -571,62 +583,62 @@ function buildTripWindow(startDate, endDate, weekendFlex) {
 
 async function searchRoundTrip(network, options, sectionDefinitions) {
   const tripWindow = buildTripWindow(options.startDate, options.endDate, options.weekendFlex);
-  const outboundLegs = await fetchOneWayLegs(
-    network,
-    {
-      startDate: options.startDate,
-      endDate: options.endDate,
-      market: options.market,
-      language: options.language,
-      currency: options.currency,
-    },
-    sectionDefinitions
-  );
-  const inboundLegs = await fetchOneWayLegs(
-    network,
-    {
-      startDate: tripWindow.inboundFrom,
-      endDate: tripWindow.inboundTo,
-      market: options.market,
-      language: options.language,
-      currency: options.currency,
-    },
-    sectionDefinitions
-  );
+  const outboundDaysOfWeek = options.weekendFlex ? 'THURSDAY,FRIDAY,SATURDAY' : 'FRIDAY,SATURDAY';
+  const inboundDaysOfWeek = options.weekendFlex ? 'SUNDAY,MONDAY,TUESDAY' : 'SUNDAY,MONDAY';
+  const maxDuration = options.weekendFlex ? 5 : 3;
 
-  const inboundIndex = new Map();
-  for (const leg of inboundLegs) {
-    const key = `${leg.departureAirport.iataCode}:${leg.arrivalAirport.iataCode}`;
-    if (!inboundIndex.has(key)) {
-      inboundIndex.set(key, []);
+  const routePairs = [];
+  for (const entry of network.departures) {
+    for (const arrival of entry.arrivals) {
+      const section = getSectionDefinition(
+        sectionDefinitions,
+        entry.departureAirport.countryCode,
+        arrival.countryCode
+      );
+      if (!section) {
+        continue;
+      }
+      routePairs.push({
+        departureAirport: entry.departureAirport,
+        arrivalAirport: arrival,
+        sectionId: section.id,
+      });
     }
-    inboundIndex.get(key).push(leg);
   }
 
-  for (const legs of inboundIndex.values()) {
-    legs.sort((left, right) => new Date(left.outboundDate) - new Date(right.outboundDate));
-  }
+  const results = await mapWithLimit(routePairs, Math.max(SEARCH_CONCURRENCY, 6), async (pair) => {
+    const url = buildSearchUrl({
+      path: '/api/farfnd/v4/roundTripFares',
+      market: options.market,
+      language: options.language,
+      currency: options.currency,
+      extra: {
+        departureAirportIataCode: pair.departureAirport.iataCode,
+        arrivalAirportIataCode: pair.arrivalAirport.iataCode,
+        outboundDepartureDateFrom: options.startDate,
+        outboundDepartureDateTo: options.endDate,
+        inboundDepartureDateFrom: tripWindow.inboundFrom,
+        inboundDepartureDateTo: tripWindow.inboundTo,
+        outboundDepartureDaysOfWeek: outboundDaysOfWeek,
+        inboundDepartureDaysOfWeek: inboundDaysOfWeek,
+        durationFrom: '1',
+        durationTo: String(maxDuration),
+      },
+    });
 
-  return outboundLegs.flatMap((outboundLeg) => {
-    const section = getSectionDefinition(
-      sectionDefinitions,
-      outboundLeg.departureAirport.countryCode,
-      outboundLeg.arrivalAirport.countryCode
-    );
-    if (!section) {
+    try {
+      const payload = await fetchJson(url);
+      return (payload.fares ?? [])
+        .map((fare) => normalizeRoundTripFare(fare, pair.sectionId, pair.departureAirport, options.language))
+        .filter((fare) =>
+          matchesWeekendPattern(fare.outboundDate, fare.inboundDate, fare.durationDays, options.weekendFlex)
+        );
+    } catch {
       return [];
     }
-
-    const returnKey = `${outboundLeg.arrivalAirport.iataCode}:${outboundLeg.departureAirport.iataCode}`;
-    const matchingInboundLegs = inboundIndex.get(returnKey) ?? [];
-
-    return matchingInboundLegs
-      .filter((inboundLeg) => new Date(inboundLeg.outboundDate) > new Date(outboundLeg.outboundDate))
-      .map((inboundLeg) => buildRoundTripFromLegs(outboundLeg, inboundLeg, section.id, options.language))
-      .filter((fare) =>
-        matchesWeekendPattern(fare.outboundDate, fare.inboundDate, fare.durationDays, options.weekendFlex)
-      );
   });
+
+  return results.flat();
 }
 
 export async function getMeta(departureCountry = DEFAULT_DEPARTURE_COUNTRY, force = false) {
@@ -684,9 +696,11 @@ export async function searchFlights({
     }
   }
 
-  const sectionDefinitions = buildSectionDefinitions(normalizedDepartureCountry, normalizedDestinationCountry);
-  const network = await getEligibleNetwork(normalizedDepartureCountry, normalizedDestinationCountry, force);
-  const flights = mode === 'roundtrip'
+  const normalizedMode = ['oneway', 'return', 'roundtrip'].includes(mode) ? mode : 'oneway';
+  const includeReturn = normalizedMode === 'return';
+  const sectionDefinitions = buildSectionDefinitions(normalizedDepartureCountry, normalizedDestinationCountry, normalizedMode);
+  const network = await getEligibleNetwork(normalizedDepartureCountry, normalizedDestinationCountry, force, includeReturn);
+  const flights = normalizedMode === 'roundtrip'
     ? await searchRoundTrip(
         network,
         { startDate, endDate, weekendFlex, market, language, currency },
@@ -707,7 +721,7 @@ export async function searchFlights({
       search: {
         departureCountry: normalizedDepartureCountry,
         destinationCountry: normalizedDestinationCountry,
-        mode,
+        mode: normalizedMode,
         weekendFlex,
         startDate,
         endDate,

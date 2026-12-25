@@ -285,6 +285,67 @@ label select {
   gap: 18px;
 }
 
+.airport-chip-panel {
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.airport-chip-group {
+  display: grid;
+  gap: 10px;
+}
+
+.airport-chip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.airport-chip-header strong {
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+
+.airport-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.airport-chip,
+.airport-chip-reset {
+  border: 1px solid rgba(7, 53, 144, 0.2);
+  border-radius: 999px;
+  padding: 7px 14px;
+  background: #f4f7ff;
+  color: var(--ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.airport-chip:hover,
+.airport-chip-reset:hover {
+  border-color: var(--ryanair-blue);
+  background: var(--ryanair-sky);
+}
+
+.airport-chip.selected,
+.airport-chip-reset.active {
+  background: var(--ryanair-blue);
+  border-color: var(--ryanair-blue);
+  color: #ffffff;
+}
+
+.airport-chip-hint {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
 .section-panel,
 .loading-panel,
 .empty-panel,

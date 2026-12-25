@@ -65,7 +65,8 @@ app.get('/api/search', async (request, response) => {
   const defaults = defaultDateRange();
   const departureCountry = String(request.query.departureCountry || 'de').toLowerCase();
   const destinationCountry = String(request.query.destinationCountry || 'ma').toLowerCase();
-  const mode = request.query.mode === 'roundtrip' ? 'roundtrip' : 'oneway';
+  const rawMode = String(request.query.mode || 'oneway').toLowerCase();
+  const mode = ['oneway', 'return', 'roundtrip'].includes(rawMode) ? rawMode : 'oneway';
   const weekendFlex = request.query.weekendFlex === '1' || request.query.weekendFlex === 'true';
 
   try {

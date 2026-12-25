@@ -36,6 +36,7 @@ const TEXT = {
     destinationCountry: 'Zielland',
     searchMode: 'Suchmodus',
     oneWay: 'One Way',
+    returnMode: 'Return',
     roundtrip: 'Wochenendtrip',
     weekend: 'Wochenende',
     weekendFlex: '+/- 2 Tage',
@@ -48,6 +49,10 @@ const TEXT = {
     to: 'Bis',
     filterByAirport: 'Nach Flughafen filtern',
     airportPlaceholder: 'z. B. Berlin, Köln, Marrakesch',
+    departureAirportsFilter: 'Abflughäfen ({country})',
+    destinationAirportsFilter: 'Zielflughäfen ({country})',
+    allAirports: 'Alle',
+    airportFilterHint: 'Klicke auf einen oder mehrere Flughäfen, um die Ergebnisse gezielt zu filtern.',
     loadedAt: 'Zuletzt geladen: {value}',
     refreshFailed: 'Letzte Hintergrundaktualisierung fehlgeschlagen: {message}',
     departureAirportsForCountry: 'Verfügbare Startflughäfen in {country}: {count}.',
@@ -81,6 +86,7 @@ const TEXT = {
     destinationCountry: 'Destination country',
     searchMode: 'Search mode',
     oneWay: 'One Way',
+    returnMode: 'Return',
     roundtrip: 'Weekend trip',
     weekend: 'Weekend',
     weekendFlex: '+/- 2 days',
@@ -93,6 +99,10 @@ const TEXT = {
     to: 'To',
     filterByAirport: 'Filter by airport',
     airportPlaceholder: 'e.g. Berlin, Cologne, Marrakesh',
+    departureAirportsFilter: 'Departure airports ({country})',
+    destinationAirportsFilter: 'Destination airports ({country})',
+    allAirports: 'All',
+    airportFilterHint: 'Click one or more airports to filter the results.',
     loadedAt: 'Last updated: {value}',
     refreshFailed: 'Last background refresh failed: {message}',
     departureAirportsForCountry: 'Available departure airports in {country}: {count}.',
@@ -126,6 +136,7 @@ const TEXT = {
     destinationCountry: 'País de destino',
     searchMode: 'Modo de búsqueda',
     oneWay: 'Solo ida',
+    returnMode: 'Ida y vuelta',
     roundtrip: 'Viaje de fin de semana',
     weekend: 'Fin de semana',
     weekendFlex: '+/- 2 días',
@@ -138,6 +149,10 @@ const TEXT = {
     to: 'Hasta',
     filterByAirport: 'Filtrar por aeropuerto',
     airportPlaceholder: 'p. ej. Berlín, Colonia, Marrakech',
+    departureAirportsFilter: 'Aeropuertos de salida ({country})',
+    destinationAirportsFilter: 'Aeropuertos de destino ({country})',
+    allAirports: 'Todos',
+    airportFilterHint: 'Haz clic en uno o varios aeropuertos para filtrar los resultados.',
     loadedAt: 'Última actualización: {value}',
     refreshFailed: 'La última actualización en segundo plano falló: {message}',
     departureAirportsForCountry: 'Aeropuertos de salida disponibles en {country}: {count}.',
@@ -422,7 +437,8 @@ export default function App() {
   });
   const [rangePreset, setRangePreset] = useState('90');
   const [monthPreset, setMonthPreset] = useState('');
-  const [cityFilter, setCityFilter] = useState('');
+  const [selectedDepartureAirports, setSelectedDepartureAirports] = useState([]);
+  const [selectedDestinationAirports, setSelectedDestinationAirports] = useState([]);
   const [meta, setMeta] = useState(null);
   const [data, setData] = useState(null);
   const [expanded, setExpanded] = useState({});
@@ -490,6 +506,11 @@ export default function App() {
   }
 
   useEffect(() => {
+    setSelectedDepartureAirports([]);
+    setSelectedDestinationAirports([]);
+  }, [query.departureCountry, query.destinationCountry]);
+
+  useEffect(() => {
     loadMeta().catch(() => {
       setMeta(null);
     });
@@ -507,14 +528,113 @@ export default function App() {
     return () => window.clearInterval(intervalId);
   }, [query.departureCountry, query.destinationCountry, query.mode, query.weekendFlex, query.startDate, query.endDate]);
 
-  let visibleSections = filterSections(data?.sections ?? [], cityFilter);
+  function getFlightWeekday(value) {
+    return new Date(`${String(value).slice(0, 10)}T00:00:00Z`).getUTCDay();
+  }
+
+  function collectAirportsForCountry(sections, countryCode) {
+    const map = new Map();
+    for (const section of sections) {
+      for (const group of section.groups) {
+        for (const flight of group.flights) {
+          if (flight.departureAirport?.countryCode === countryCode) {
+            map.set(flight.departureAirport.iataCode, flight.departureAirport);
+          }
+          if (flight.arrivalAirport?.countryCode === countryCode) {
+            map.set(flight.arrivalAirport.iataCode, flight.arrivalAirport);
+          }
+        }
+      }
+    }
+    return Array.from(map.values()).sort((left, right) =>
+      (left.cityName || left.name || left.iataCode).localeCompare(
+        right.cityName || right.name || right.iataCode,
+        getLocale(language)
+      )
+    );
+  }
+
+  function toggleAirportSelection(setter, iataCode) {
+    setter((current) =>
+      current.includes(iataCode) ? current.filter((code) => code !== iataCode) : [...current, iataCode]
+    );
+  }
+
+  const allSections = data?.sections ?? [];
+  const availableDepartureCountryAirports = collectAirportsForCountry(allSections, query.departureCountry);
+  const availableDestinationCountryAirports = collectAirportsForCountry(allSections, query.destinationCountry);
+
+  let visibleSections = allSections;
   // Beim Wochenendtrip: nur die Hinflug-Richtung anzeigen und nach Wochentagen filtern
+  if (query.mode === 'oneway') {
+    visibleSections = visibleSections.filter(
+      (section) =>
+        section.departureCountry === query.departureCountry && section.arrivalCountry === query.destinationCountry
+    );
+  }
+
+  if (selectedDepartureAirports.length > 0 || selectedDestinationAirports.length > 0) {
+    const depSet = new Set(selectedDepartureAirports);
+    const destSet = new Set(selectedDestinationAirports);
+
+    visibleSections = visibleSections
+      .map((section) => {
+        const isOutboundSection =
+          section.departureCountry === query.departureCountry && section.arrivalCountry === query.destinationCountry;
+        const isReturnSection =
+          section.departureCountry === query.destinationCountry && section.arrivalCountry === query.departureCountry;
+
+        const groups = section.groups
+          .map((group) => {
+            const filteredFlights = group.flights.filter((flight) => {
+              const fromCode = flight.departureAirport?.iataCode;
+              const toCode = flight.arrivalAirport?.iataCode;
+
+              if (section.departureCountry === section.arrivalCountry) {
+                const matchDep = depSet.size === 0 || depSet.has(fromCode);
+                const matchDest = destSet.size === 0 || destSet.has(toCode);
+                return matchDep && matchDest;
+              }
+              if (isOutboundSection) {
+                const matchDep = depSet.size === 0 || depSet.has(fromCode);
+                const matchDest = destSet.size === 0 || destSet.has(toCode);
+                return matchDep && matchDest;
+              }
+              if (isReturnSection) {
+                const matchFrom = destSet.size === 0 || destSet.has(fromCode);
+                const matchTo = depSet.size === 0 || depSet.has(toCode);
+                return matchFrom && matchTo;
+              }
+              return true;
+            });
+
+            if (filteredFlights.length === 0) {
+              return null;
+            }
+
+            return {
+              ...group,
+              flights: filteredFlights,
+              previewFlight: filteredFlights[0] ?? null,
+              lowestPrice: filteredFlights[0]?.totalPrice ?? group.lowestPrice,
+              totalFlights: filteredFlights.length,
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          ...section,
+          groups,
+        };
+      })
+      .filter((section) => section.groups.length > 0);
+  }
   if (query.mode === 'roundtrip') {
     // Strict: Hinflug Fr/Sa (5, 6), Rückflug So/Mo (0, 1)
     // Flex (+/- 2 Tage): Hinflug Do/Fr/Sa (4, 5, 6), Rückflug So/Mo/Di (0, 1, 2)
     const allowedOutbound = query.weekendFlex ? [4, 5, 6] : [5, 6];
     const allowedInbound = query.weekendFlex ? [0, 1, 2] : [0, 1];
-    
+
     visibleSections = visibleSections
       .filter((section) => {
         // Behalte nur Sections, die vom Abflugland zum Zielland gehen
@@ -525,9 +645,9 @@ export default function App() {
         groups: section.groups
           .map((group) => {
             const filteredFlights = group.flights.filter((flight) => {
-              const outboundDay = new Date(flight.outboundDate).getDay();
-              const inboundDay = flight.inboundDate ? new Date(flight.inboundDate).getDay() : null;
-              
+              const outboundDay = getFlightWeekday(flight.outboundDate);
+              const inboundDay = flight.inboundDate ? getFlightWeekday(flight.inboundDate) : null;
+
               const isOutboundOk = allowedOutbound.includes(outboundDay);
               const isInboundOk = inboundDay === null || allowedInbound.includes(inboundDay);
               return isOutboundOk && isInboundOk;
@@ -638,6 +758,7 @@ export default function App() {
                 }
               >
                 <option value="oneway">{t('oneWay')}</option>
+                <option value="return">{t('returnMode')}</option>
                 <option value="roundtrip">{t('roundtrip')}</option>
               </select>
             </label>
@@ -728,15 +849,6 @@ export default function App() {
                 />
               </label>
             </div>
-            <label className="full-width">
-              {t('filterByAirport')}
-              <input
-                type="text"
-                placeholder={t('airportPlaceholder')}
-                value={cityFilter}
-                onChange={(event) => setCityFilter(event.target.value)}
-              />
-            </label>
           </div>
 
           <div className="status-strip">
@@ -751,6 +863,77 @@ export default function App() {
         </section>
 
         <section className="results-column">
+          {!loading &&
+          !error &&
+          (availableDepartureCountryAirports.length > 0 || availableDestinationCountryAirports.length > 0) ? (
+            <section className="panel airport-chip-panel">
+              <div className="airport-chip-group">
+                <div className="airport-chip-header">
+                  <strong>
+                    {t('departureAirportsFilter', { country: getCountryName(query.departureCountry, language) })}
+                  </strong>
+                  <button
+                    type="button"
+                    className={`airport-chip-reset ${selectedDepartureAirports.length === 0 ? 'active' : ''}`}
+                    onClick={() => setSelectedDepartureAirports([])}
+                  >
+                    {t('allAirports')}
+                  </button>
+                </div>
+                <div className="airport-chip-list">
+                  {availableDepartureCountryAirports.map((airport) => {
+                    const isSelected = selectedDepartureAirports.includes(airport.iataCode);
+                    return (
+                      <button
+                        key={`dep-${airport.iataCode}`}
+                        type="button"
+                        className={`airport-chip ${isSelected ? 'selected' : ''}`}
+                        onClick={() => toggleAirportSelection(setSelectedDepartureAirports, airport.iataCode)}
+                        aria-pressed={isSelected}
+                      >
+                        {airport.cityName || airport.name} ({airport.iataCode})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {query.departureCountry !== query.destinationCountry && availableDestinationCountryAirports.length > 0 ? (
+                <div className="airport-chip-group">
+                  <div className="airport-chip-header">
+                    <strong>
+                      {t('destinationAirportsFilter', { country: getCountryName(query.destinationCountry, language) })}
+                    </strong>
+                    <button
+                      type="button"
+                      className={`airport-chip-reset ${selectedDestinationAirports.length === 0 ? 'active' : ''}`}
+                      onClick={() => setSelectedDestinationAirports([])}
+                    >
+                      {t('allAirports')}
+                    </button>
+                  </div>
+                  <div className="airport-chip-list">
+                    {availableDestinationCountryAirports.map((airport) => {
+                      const isSelected = selectedDestinationAirports.includes(airport.iataCode);
+                      return (
+                        <button
+                          key={`dest-${airport.iataCode}`}
+                          type="button"
+                          className={`airport-chip ${isSelected ? 'selected' : ''}`}
+                          onClick={() => toggleAirportSelection(setSelectedDestinationAirports, airport.iataCode)}
+                          aria-pressed={isSelected}
+                        >
+                          {airport.cityName || airport.name} ({airport.iataCode})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <p className="airport-chip-hint">{t('airportFilterHint')}</p>
+            </section>
+          ) : null}
           {loading ? <div className="panel loading-panel">{t('loading')}</div> : null}
           {error ? <div className="panel error-panel">{error}</div> : null}
           {!loading && !error && visibleSections.length === 0 ? (
